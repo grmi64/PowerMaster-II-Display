@@ -6,11 +6,14 @@ import glob
 import json
 import queue
 import secrets
+import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from meter_reader import Reader
+from station_bridge_discovery import discover
+from bridge_reader import BridgeReader, DEFAULT_ADDRESS, bridge_address, same_bridge_address, shared_bridge_address
 HTML = Path(__file__).with_name('powermaster_ui.html').read_text()
 DISPLAY_JS = Path(__file__).with_name('display.js').read_text()
 BAUDS = (9600,19200,38400)
@@ -21,23 +24,44 @@ def ports():
 class Controller:
     def __init__(self, settings, demo=False, port=None, baud=None):
         self.settings, self.demo, self.worker = settings, demo, None
+        self.bridge = None
+        self.bridge_scan = {'state': 'idle', 'bridges': []}
         saved = {}
         try:saved=json.loads(settings.read_text())
         except (OSError,ValueError):pass
+        if not isinstance(saved, dict): saved = {}
         self.share_readings = saved.get('share_readings',False) is True
+        self.source = 'bridge' if saved.get('source') == 'bridge' and port is None and not demo else 'usb'
+        self.manual_bridge_address = saved.get('manual_bridge_address', saved.get('bridge_address')) or DEFAULT_ADDRESS
+        self.shared_bridge_address = shared_bridge_address() or saved.get('last_shared_bridge_address') or ''
+        self.bridge_address_mode = saved.get('bridge_address_mode')
+        if self.bridge_address_mode not in ('follow', 'manual'):
+            matches = same_bridge_address(self.manual_bridge_address, self.shared_bridge_address)
+            self.bridge_address_mode = 'follow' if self.shared_bridge_address and (matches or not saved.get('bridge_address')) else 'manual'
+        self.bridge_address = self.manual_bridge_address
+        self.shared_checked = time.monotonic()
         available=ports()
         self.port=port if port is not None else saved.get('port',available[0] if len(available)==1 else '')
         self.baud=baud or saved.get('baud',38400)
         if self.baud not in BAUDS:self.baud=38400
         self.reset()
         self.recovery_attempts=0;self.recovery_due=None;self.stable_since=None;self.attempt_started=time.time()
-        if self.port or self.demo:self.connect(self.port,self.baud,save=False)
+        if self.source == 'bridge':
+            try:
+                self.connect_bridge(self.manual_bridge_address, save=self.bridge_address_mode == 'follow', mode=self.bridge_address_mode)
+            except (ValueError, OSError) as exc:
+                self.state['notice'] = str(exc)
+        elif self.port or self.demo:
+            self.connect(self.port,self.baud,save=False)
 
     def reset(self):
         self.events=multiprocessing.Queue();self.last=None
         self.state=dict(status='Disconnected',values=[0,0,0],notice='',frames=0,crc_failures=0,malformed=0,port=self.port,baud=self.baud,demo=self.demo,checksum='—',payload='—',status_fields='—')
 
     def disconnect(self):
+        if self.bridge:
+            self.bridge.stop()
+            self.bridge = None
         if self.worker:
             self.worker.stop_event.set();self.worker.join(timeout=2)
             if self.worker.is_alive():
@@ -51,6 +75,7 @@ class Controller:
         if not self.demo and (not isinstance(port,str) or not port.startswith('/dev/cu.') or '/' in port[8:]):
             raise ValueError('Select a valid /dev/cu. serial port.')
         self.disconnect()
+        self.source = 'usb'
         self.port,self.baud=port,baud;self.reset()
         self.recovery_attempts=0;self.recovery_due=None;self.stable_since=None;self.attempt_started=time.time()
         if save:
@@ -58,11 +83,70 @@ class Controller:
         self.worker=Reader(port,self.events,self.demo,baud)
         self.state['status']='Connecting';self.worker.start()
 
+    def connect_bridge(self, address, save=True, mode='manual'):
+        shared = self.shared_bridge_address
+        if mode == 'follow':
+            shared = shared_bridge_address() or shared
+            if not shared:
+                raise ValueError('Save a Station Bridge address in DX Caliber first, or choose Manual address.')
+            address = shared
+        elif mode != 'manual':
+            raise ValueError('Choose how to get the Station Bridge address.')
+        address = bridge_address(address)
+        previous = (self.source, self.bridge_address, self.bridge_address_mode,
+                    self.manual_bridge_address, self.shared_bridge_address)
+        self.disconnect()
+        self.source, self.bridge_address, self.bridge_address_mode = 'bridge', address, mode
+        if mode == 'manual':
+            self.manual_bridge_address = address
+        self.shared_bridge_address = shared
+        if save:
+            try:
+                self.save_settings()
+            except OSError:
+                (self.source, self.bridge_address, self.bridge_address_mode,
+                 self.manual_bridge_address, self.shared_bridge_address) = previous
+                raise
+        self.bridge = BridgeReader(address)
+
+    def refresh_shared_bridge(self):
+        now = time.monotonic()
+        if now - self.shared_checked < 2:
+            return
+        self.shared_checked = now
+        address = shared_bridge_address()
+        if not address or address == self.shared_bridge_address:
+            return
+        self.shared_bridge_address = address
+        if self.source == 'bridge' and self.bridge and self.bridge_address_mode == 'follow':
+            self.connect_bridge(address, save=False, mode='follow')
+            try:
+                self.save_settings()
+            except OSError:
+                pass
+
     def save_settings(self):
         self.settings.parent.mkdir(parents=True,exist_ok=True)
         tmp=self.settings.with_suffix('.tmp')
-        tmp.write_text(json.dumps(dict(port=self.port,baud=self.baud,share_readings=self.share_readings)))
+        tmp.write_text(json.dumps(dict(port=self.port, baud=self.baud, share_readings=self.share_readings,
+                                      source=self.source, bridge_address=self.bridge_address,
+                                      bridge_address_mode=self.bridge_address_mode,
+                                      manual_bridge_address=self.manual_bridge_address,
+                                      last_shared_bridge_address=self.shared_bridge_address)))
         tmp.replace(self.settings)
+
+    def find_bridges(self):
+        if self.bridge_scan['state'] == 'scanning':
+            return
+        self.bridge_scan = {'state': 'scanning', 'bridges': []}
+
+        def scan():
+            try:
+                self.bridge_scan = {'state': 'done', 'bridges': discover()}
+            except (OSError, ValueError) as exc:
+                self.bridge_scan = {'state': 'error', 'bridges': [], 'message': str(exc)}
+
+        threading.Thread(target=scan, name='station-bridge-discovery', daemon=True).start()
 
     def set_sharing(self, enabled):
         if type(enabled) is not bool:raise ValueError('Choose whether to share readings.')
@@ -80,10 +164,10 @@ class Controller:
         values=state['values']
         return dict(schema_version=1,meter_id='powermaster-ii',model='PowerMaster II',
                     sequence=state['frames'],timestamp=None if age is None else time.time()-age,
-                    age_seconds=age,status='live' if live else 'disconnected' if not self.worker else 'stale',
+                    age_seconds=age,status='live' if live else 'disconnected' if not state['connected'] or (self.source == 'bridge' and state['status'] == 'Disconnected') else 'stale',
                     forward_watts=values[0] if live else None,reflected_watts=values[1] if live else None,
                     swr=values[2] if live and values[0]>0 and values[2]>=1 else None,
-                    measurement='meter_reported',demo=self.demo)
+                    measurement='meter_reported',demo=state['demo'])
 
     def recover_if_needed(self):
         # Meter-only watchdog. No radio/CAT access. Manual Connect resets the budget.
@@ -97,7 +181,7 @@ class Controller:
         self.stable_since=None
         if now-max(self.last or 0,self.attempt_started)<8 and self.worker.is_alive():return
         if self.recovery_attempts>=3:
-            self.state.update(status='Recovery stopped',notice='Automatic recovery stopped after 3 attempts. Check the meter/USB connection, then click Connect / Apply.')
+            self.state.update(status='Recovery stopped',notice='Automatic recovery stopped after 3 attempts. Check that the PowerMaster is on. Unplug its USB cable, wait a few seconds, reconnect it, then click Connect / Apply. If it still fails, check the selected USB port and baud rate.')
             return
         if self.recovery_due is None:
             self.recovery_due=now+(2,5,10)[self.recovery_attempts]
@@ -117,6 +201,13 @@ class Controller:
         self.worker=Reader(self.port,self.events,self.demo,self.baud);self.worker.start()
 
     def snapshot(self):
+        self.refresh_shared_bridge()
+        connection = dict(source=self.source, bridge_address=self.bridge_address,
+                          bridge_address_mode=self.bridge_address_mode, manual_bridge_address=self.manual_bridge_address,
+                          shared_bridge_address=self.shared_bridge_address, bridge_scan=self.bridge_scan, ports=ports(), share_readings=self.share_readings)
+        if self.source == 'bridge':
+            reading = self.bridge.snapshot() if self.bridge else dict(age=None, demo=False)
+            return dict(self.state, **connection, connected=self.bridge is not None) | reading
         for _ in range(1000):
             try:kind,data=self.events.get_nowait()
             except queue.Empty:break
@@ -128,7 +219,7 @@ class Controller:
             elif kind=='notice':self.state['notice']=data
             elif kind=='counts':self.state.update(malformed=data[0],crc_failures=data[1])
         self.recover_if_needed()
-        return dict(self.state,age=None if self.last is None else max(0,time.time()-self.last),ports=ports(),connected=self.worker is not None,share_readings=self.share_readings)
+        return dict(self.state,age=None if self.last is None else max(0,time.time()-self.last),connected=self.worker is not None, **connection)
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
@@ -164,7 +255,15 @@ def main():
                 data=json.loads(self.rfile.read(length))
                 if data.get('action')=='sharing':controller.set_sharing(data.get('enabled'))
                 elif data.get('action')=='disconnect':controller.disconnect()
-                elif data.get('action')=='connect':controller.connect(data.get('port'),int(data.get('baud',0)))
+                elif data.get('action')=='find-bridge':controller.find_bridges()
+                elif data.get('action') == 'connect':
+                    source = data.get('source', 'usb')
+                    if source == 'bridge':
+                        controller.connect_bridge(data.get('bridge_address'), mode=data.get('bridge_address_mode', 'manual'))
+                    elif source == 'usb':
+                        controller.connect(data.get('port'), int(data.get('baud', 0)))
+                    else:
+                        raise ValueError('Choose Local USB or Station Bridge.')
                 else:raise ValueError('Unknown connection action')
                 self.reply(controller.snapshot())
             except (ValueError,TypeError,OSError,RuntimeError) as exc:self.reply(dict(error=str(exc)),400)

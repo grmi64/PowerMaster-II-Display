@@ -1,4 +1,4 @@
-import queue, multiprocessing, time, math, select
+import queue, multiprocessing, time, math, select, termios
 from powermaster_diagnostic import Link, Parser
 
 class Reader(multiprocessing.Process):
@@ -15,6 +15,8 @@ class Reader(multiprocessing.Process):
     def explain(exc):
         import errno
         code = getattr(exc, 'errno', None)
+        if isinstance(exc, termios.error) and exc.args and exc.args[0] == errno.EINVAL:
+            return 'macOS could not configure the meter USB connection. Unplug the PowerMaster USB cable, wait a few seconds, reconnect it, then click Connect / Apply. If it still fails, check that the selected USB port and baud match the meter.'
         if code == errno.ENOENT:
             return 'Saved USB port is unavailable. Plug in the meter, or refresh and select its port.'
         if code in (errno.EACCES, errno.EPERM):
