@@ -1,4 +1,4 @@
-import pathlib,sys,threading,unittest
+import pathlib,sys,threading,unittest,errno,termios
 from unittest.mock import Mock,patch
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'Sources'))
 from meter_reader import Reader
@@ -19,3 +19,12 @@ class ReaderRecoveryTests(unittest.TestCase):
   link.connect.assert_called_once()
   self.assertTrue(any(call.args[0][0]=='reading' for call in events.put.call_args_list))
   self.assertFalse(any(call.args==(('status','Reconnecting'),) for call in events.put.call_args_list))
+
+ def test_serial_configuration_error_explains_usb_reset(self):
+  message=Reader.explain(termios.error(errno.EINVAL,'Invalid argument'))
+  self.assertIn('Unplug the PowerMaster USB cable',message)
+  self.assertIn('reconnect it, then click Connect / Apply',message)
+  self.assertIn('USB port and baud',message)
+ def test_busy_and_permission_errors_keep_specific_advice(self):
+  self.assertIn('busy',Reader.explain(OSError(errno.EBUSY,'busy')))
+  self.assertIn('denied',Reader.explain(OSError(errno.EACCES,'denied')))

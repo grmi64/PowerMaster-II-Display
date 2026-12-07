@@ -18,6 +18,8 @@ class AutoRecoveryTests(unittest.TestCase):
      now[0]+=delay;c.recover_if_needed();self.assertEqual(reader.call_count,attempt+1)
      now[0]+=9
     c.recover_if_needed();self.assertEqual(c.state['status'],'Recovery stopped')
+    self.assertIn('Unplug its USB cable',c.state['notice'])
+    self.assertIn('reconnect it, then click Connect / Apply',c.state['notice'])
     now[0]+=100;c.recover_if_needed();self.assertEqual(reader.call_count,3)
     c.connect('/dev/cu.test',38400,save=False);self.assertEqual(c.recovery_attempts,0)
    c.worker=None

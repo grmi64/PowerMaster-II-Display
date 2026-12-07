@@ -12,6 +12,10 @@ The public release is 0.5.3 (build 16), for Apple Silicon Macs running macOS 12 
 
 Quit an older copy, open the DMG, and drag PowerMaster II Display to Applications. Connect the PowerMaster II by USB, choose its serial port and baud rate in Meter connection, and select Connect / Apply. Common baud rate: 38400; supported choices are 9600, 19200 and 38400. Close other software that is using the same meter USB port. A serial adapter may require its manufacturer's driver.
 
+## Station Bridge connection
+
+In **Meter connection**, choose **Station Bridge**, enter its HTTP or HTTPS address, and click **Connect / Apply**. Use `http://127.0.0.1:51890` for the Station Bridge demo on the same Mac, or the Bridge’s address and port on your station network. The app remembers the selection and address. The Bridge opens the USB meter and supplies decoded readings. The display hides stale values and reconnects automatically. To control the meter directly over USB again, first release the meter on the Bridge and select **Local USB**.
+
 ## Features
 
 - Forward/reflected watts and SWR, stale-data blanking and paced reconnection.
