@@ -18,7 +18,7 @@ cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 import plistlib,sys
 from pathlib import Path
 p=Path(sys.argv[1])/'Contents'/'Info.plist'
-p.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='com.grmi64.PowerMasterIIDisplay',CFBundleName='PowerMaster II Display',CFBundleDisplayName='PowerMaster II Display',CFBundleExecutable='PowerMasterIIDisplay',CFBundlePackageType='APPL',CFBundleShortVersionString='0.5.7',CFBundleVersion='20',CFBundleIconFile='AppIcon.icns',LSMinimumSystemVersion='12.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication',NSLocalNetworkUsageDescription='Find and connect to Station Bridge on your local network.',NSBonjourServices=['_dxcsb._tcp'])))
+p.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='com.grmi64.PowerMasterIIDisplay',CFBundleName='PowerMaster II Display',CFBundleDisplayName='PowerMaster II Display',CFBundleExecutable='PowerMasterIIDisplay',CFBundlePackageType='APPL',CFBundleShortVersionString='0.5.8',CFBundleVersion='21',CFBundleIconFile='AppIcon.icns',LSMinimumSystemVersion='12.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication',NSLocalNetworkUsageDescription='Find and connect to Station Bridge on your local network.',NSBonjourServices=['_dxcsb._tcp'])))
 PY
 mkdir -p "$APP/Contents/Resources/ThirdParty"
 cp ThirdParty/* "$APP/Contents/Resources/ThirdParty/"

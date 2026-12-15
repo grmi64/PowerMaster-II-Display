@@ -4,14 +4,15 @@ import multiprocessing
 import argparse
 import glob
 import json
-import queue
+import os
+import signal
 import secrets
 import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from meter_reader import Reader
+from meter_reader import MeterUpdates, Reader
 from station_bridge_discovery import discover
 from bridge_reader import BridgeReader, DEFAULT_ADDRESS, bridge_address, same_bridge_address, shared_bridge_address
 HTML = Path(__file__).with_name('powermaster_ui.html').read_text()
@@ -55,7 +56,7 @@ class Controller:
             self.connect(self.port,self.baud,save=False)
 
     def reset(self):
-        self.events=multiprocessing.Queue();self.last=None
+        self.events=MeterUpdates();self.last=None
         self.state=dict(status='Disconnected',values=[0,0,0],notice='',frames=0,crc_failures=0,malformed=0,port=self.port,baud=self.baud,demo=self.demo,checksum='—',payload='—',status_fields='—')
 
     def disconnect(self):
@@ -76,7 +77,8 @@ class Controller:
             raise ValueError('Select a valid /dev/cu. serial port.')
         self.disconnect()
         self.source = 'usb'
-        self.port,self.baud=port,baud;self.reset()
+        self.port,self.baud=port,baud
+        self.state.update(port=port,baud=baud)
         self.recovery_attempts=0;self.recovery_due=None;self.stable_since=None;self.attempt_started=time.time()
         if save:
             self.save_settings()
@@ -195,7 +197,8 @@ class Controller:
             self.recovery_attempts=3
             self.state.update(status='Recovery stopped',notice='USB driver is not responding. Reconnect the meter USB cable, then click Connect / Apply.')
             return
-        self.events=multiprocessing.Queue()
+        self.events=MeterUpdates()
+        self.last=None
         self.recovery_attempts+=1;self.recovery_due=None;self.attempt_started=now
         self.state.update(status='Reconnecting',notice='Reconnecting meter · attempt %d of 3…'%self.recovery_attempts)
         self.worker=Reader(self.port,self.events,self.demo,self.baud);self.worker.start()
@@ -208,9 +211,7 @@ class Controller:
         if self.source == 'bridge':
             reading = self.bridge.snapshot() if self.bridge else dict(age=None, demo=False)
             return dict(self.state, **connection, connected=self.bridge is not None) | reading
-        for _ in range(1000):
-            try:kind,data=self.events.get_nowait()
-            except queue.Empty:break
+        for kind,data in self.events.take():
             if kind=='reading':
                 values,flags,crc,raw,count,bad,crc_bad,observed=data
                 self.state.update(status='Live',values=values,status_fields=flags,checksum=crc,payload=raw,frames=count,malformed=bad,crc_failures=crc_bad)
@@ -227,10 +228,20 @@ def main():
     ap.add_argument('--settings',type=Path,default=Path.home()/'Library'/'Application Support'/'com.grmi64.PowerMasterIIDisplay'/'connection.json')
     ap.add_argument('--http-port',type=int,default=0)
     ap.add_argument('--demo',action='store_true');ap.add_argument('--no-browser',action='store_true')
+    ap.add_argument('--parent-pid',type=int)
     args=ap.parse_args()
+    if args.parent_pid is not None and args.parent_pid != os.getppid():return
+    stopping = False
+    def stop_service(signum, frame):
+        nonlocal stopping
+        stopping = True
+    signal.signal(signal.SIGTERM, stop_service)
     controller=Controller(args.settings,args.demo,args.port,args.baud)
     token=secrets.token_urlsafe(24)
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(2)
         def log_message(self,*a):pass
         def reply(self,body,status=200,mime='application/json'):
             if not isinstance(body,bytes):body=json.dumps(body).encode()
@@ -268,7 +279,10 @@ def main():
                 self.reply(controller.snapshot())
             except (ValueError,TypeError,OSError,RuntimeError) as exc:self.reply(dict(error=str(exc)),400)
     class MeterServer(HTTPServer):
-        def service_actions(self):controller.snapshot()
+        def service_actions(self):
+            if stopping or (args.parent_pid is not None and args.parent_pid != os.getppid()):
+                raise KeyboardInterrupt
+            controller.snapshot()
     server=MeterServer(('127.0.0.1',args.http_port),Handler)
     url=f'http://127.0.0.1:{server.server_port}/{token}/'
     print('PowerMaster II graphical display:',url,flush=True)

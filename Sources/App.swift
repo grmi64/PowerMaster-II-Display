@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let task = Process(); task.executableURL = resources.appendingPathComponent("meter-reader/meter-reader")
         var args = ["--no-browser","--http-port","51879"]
         if CommandLine.arguments.contains("--demo") { args.append("--demo") }
-        task.arguments = args
+        task.arguments = args + ["--parent-pid", String(getpid())]
         task.environment = ProcessInfo.processInfo.environment.merging(["PYTHONDONTWRITEBYTECODE":"1","PYTHONUNBUFFERED":"1"]) { _,new in new }
         let pipe = Pipe(); task.standardOutput = pipe
         task.standardError = FileHandle.standardError
@@ -129,7 +129,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool { ensureWindowVisible();window?.makeKeyAndOrderFront(nil);return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
-    func applicationWillTerminate(_ notification:Notification) { shuttingDown = true; if let p=process,p.isRunning {p.terminationHandler = nil;p.terminate();p.waitUntilExit()} }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !shuttingDown else { return .terminateLater }
+        shuttingDown = true
+        guard let reader = process, reader.isRunning else { return .terminateNow }
+        reader.terminationHandler = nil
+        reader.terminate()
+        DispatchQueue.global(qos: .utility).async {
+            let deadline = DispatchTime.now() + 6
+            while reader.isRunning && DispatchTime.now() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if reader.isRunning { Darwin.kill(reader.processIdentifier, SIGKILL) }
+            DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
+        }
+        return .terminateLater
+    }
 }
 @main
 struct InstrumentApplication {

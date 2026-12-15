@@ -1,11 +1,75 @@
-import queue, multiprocessing, time, math, select, termios
+import json, multiprocessing, time, math, select, termios
 from powermaster_diagnostic import Link, Parser
+
+class MeterUpdates:
+    """One reader, one display. Keep only the newest update of each kind."""
+    def __init__(self):
+        self.lock = multiprocessing.Lock()
+        # Even escaped ASCII payloads and notices fit together at the parser limit.
+        self.buffer = multiprocessing.RawArray('c', 128 * 1024)
+        self.length = multiprocessing.RawValue('i', 0)
+
+    def _pending(self):
+        return json.loads(self.buffer[:self.length.value]) if self.length.value else {}
+
+    def put(self, event):
+        kind, data = event
+        if not self.lock.acquire(timeout=.5):
+            raise TimeoutError('Meter display did not release the update buffer.')
+        try:
+            pending = self._pending()
+            # Preserve order: a disconnect after a reading must win, and a
+            # new valid reading after Connecting must restore Live.
+            pending.pop(kind, None)
+            pending[kind] = data
+            encoded = json.dumps(pending, separators=(',', ':')).encode()
+            if len(encoded) > len(self.buffer):
+                raise ValueError('Meter update exceeds the display buffer.')
+            self.buffer[:len(encoded)] = encoded
+            self.length.value = len(encoded)
+        finally:
+            self.lock.release()
+
+    def take(self):
+        # A terminated writer can leave the lock held. Never wait for it.
+        # Recovery replaces the entire buffer before starting another reader.
+        if not self.lock.acquire(False):
+            return ()
+        try:
+            pending = self._pending()
+            self.length.value = 0
+            return pending.items()
+        finally:
+            self.lock.release()
+
+
+class StopFlag:
+    """One-way request; setting it cannot block behind a dead child."""
+    def __init__(self):
+        self.requested = multiprocessing.RawValue('b', 0)
+
+    def set(self):
+        self.requested.value = 1
+
+    def is_set(self):
+        parent = multiprocessing.parent_process()
+        return bool(self.requested.value) or (parent is not None and not parent.is_alive())
+
+    def wait(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(.025, remaining))
+        return True
+
 
 class Reader(multiprocessing.Process):
     def __init__(self, port, events, demo=False, baud=38400):
         super().__init__(daemon=True)
         self.port, self.events, self.demo = port, events, demo
-        self.stop_event = multiprocessing.Event()
+        self.stop_event = StopFlag()
         self.baud = baud
 
     def emit(self, kind, value):

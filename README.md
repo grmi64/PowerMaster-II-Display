@@ -8,7 +8,7 @@ License: MIT. Python and PyInstaller retain their respective licenses.
 
 ## Download and install
 
-The public release is 0.5.3 (build 16), for Apple Silicon Macs running macOS 12 or later. It includes its own Python 3.12 runtime; Python and developer tools are not needed to use the app.
+The public release is [0.5.8 (build 21)](https://github.com/grmi64/PowerMaster-II-Display/releases/tag/v0.5.8), for Apple Silicon Macs running macOS 12 or later. It includes its own Python 3.12 runtime; Python and developer tools are not needed to use the app.
 
 Quit an older copy, open the DMG, and drag PowerMaster II Display to Applications. Connect the PowerMaster II by USB, choose its serial port and baud rate in Meter connection, and select Connect / Apply. Common baud rate: 38400; supported choices are 9600, 19200 and 38400. Close other software that is using the same meter USB port. A serial adapter may require its manufacturer's driver.
 
